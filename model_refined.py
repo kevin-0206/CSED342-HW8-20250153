@@ -1,9 +1,5 @@
-# Problem 3 (OPTIONAL): edit this file to try a refinement.
-# Use model_refined_config.py to change model settings.
-# Reuse your completed Problem 2 implementations or implement alternatives.
-# You may modify the architecture and training methods in this file.
-# Optional hooks: configure_optimizer(model, settings), learning_rate(step, settings).
-"""Independent model implementation for Problem 3."""
+# Problem 3: configurable pre-normalized GPT with optional RoPE.
+"""Small GPT-style decoder-only Transformer used in the assignment."""
 import math
 import torch
 from torch import nn
@@ -33,6 +29,14 @@ class CausalSelfAttention(nn.Module):
         self.n_embd = config.n_embd
         self.head_dim = config.n_embd // config.n_head
         self.block_size = config.block_size
+        self.use_rope = config.use_rope
+        if self.use_rope:
+            if self.head_dim % 2:
+                raise ValueError("RoPE needs an even head dimension")
+            freq = 10000.0 ** (-torch.arange(0, self.head_dim, 2).float() / self.head_dim)
+            angle = torch.arange(config.block_size).float()[:, None] * freq[None, :]
+            self.register_buffer("rope_cos", angle.cos(), persistent=False)
+            self.register_buffer("rope_sin", angle.sin(), persistent=False)
         self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd)
         self.c_proj = nn.Linear(config.n_embd, config.n_embd)
         self.attn_dropout = nn.Dropout(config.dropout)
@@ -44,17 +48,33 @@ class CausalSelfAttention(nn.Module):
             persistent=False,
         )
 
+    def rotate(self, x):
+        """Rotate pairs of query/key coordinates by their position-dependent angle."""
+        length = x.shape[-2]
+        cos = self.rope_cos[:length].to(dtype=x.dtype)
+        sin = self.rope_sin[:length].to(dtype=x.dtype)
+        even, odd = x[..., 0::2], x[..., 1::2]
+        return torch.stack((even*cos-odd*sin, even*sin+odd*cos), dim=-1).flatten(-2)
+
     def forward(self, x):
-        """Masked multi-head attention."""
+        """Masked multi-head attention.
+        Compute scaled dot-product attention for each head. Future tokens
+        must have zero attention weight. The code prepares Q, K, V and joins the heads.
+        """
         batch_size, length, embedding_size = x.shape
         q, k, v = self.c_attn(x).chunk(3, dim=-1)
         # Each of q, k, v has shape (B, number of heads, T, head size).
         q, k, v = [a.reshape(batch_size, length, self.n_head, self.head_dim)
                    .transpose(1, 2) for a in (q, k, v)]
+        if self.use_rope:
+            q, k = self.rotate(q), self.rotate(k)
         # True means the query may attend to the key position.
         mask = self.causal_mask[:, :, :length, :length]
-        # Copy your implementation of 2a from model.py or implement an alternative.
-        raise NotImplementedError("Implement attention for Problem 3")
+        scores=(q@k.transpose(-2,-1))/math.sqrt(self.head_dim)
+        scores=scores.masked_fill(~mask,float('-inf'))
+        weights=F.softmax(scores,dim=-1)
+        weights=self.attn_dropout(weights)
+        out=weights@v
         out = out.transpose(1, 2).reshape(batch_size, length, embedding_size)
         return self.resid_dropout(self.c_proj(out))
 
@@ -80,9 +100,10 @@ class Block(nn.Module):
         self.mlp = MLP(config)
 
     def forward(self, x):
-        """Transformer block."""
-        # Copy your implementation of 2b from model.py or implement an alternative.
-        raise NotImplementedError("Implement Transformer block for Problem 3")
+        """Pre-LayerNorm preserves a direct residual gradient path."""
+        x=x+self.attn(self.ln_1(x))
+        x=x+self.mlp(self.ln_2(x))
+        return x
 
 
 class GPT(nn.Module):
@@ -90,9 +111,10 @@ class GPT(nn.Module):
         super().__init__()
         self.config = config
         self.wte = nn.Embedding(config.vocab_size, config.n_embd)
-        self.wpe = nn.Embedding(config.block_size, config.n_embd)
+        self.wpe = None if config.use_rope else nn.Embedding(config.block_size, config.n_embd)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList([Block(config) for _ in range(config.n_layer)])
+        self.ln_f = nn.LayerNorm(config.n_embd, eps=1e-5)
         # Unembedding: map each embedding to scores for the vocabulary.
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
         self.apply(self._init_weights)
@@ -112,12 +134,15 @@ class GPT(nn.Module):
             nn.init.zeros_(module.bias)
 
     def forward(self, idx):
-        """Predict next-token logits of shape (B, T, V), where V=512."""
+        """2c: Predict next-token logits of shape (B, T, V), where V=512."""
         positions = torch.arange(idx.shape[1], device=idx.device)
         token_embeddings = self.wte(idx)
-        position_embeddings = self.wpe(positions)
-        # Copy your implementation of 2c from model.py or implement an alternative.
-        raise NotImplementedError("Implement GPT forward for Problem 3")
+        x=token_embeddings
+        if self.wpe is not None:
+            x=x+self.wpe(positions)
+        x=self.drop(x)
+        for block in self.blocks:x=block(x)
+        return self.lm_head(self.ln_f(x))
 
     def num_parameters(self):
         return sum(parameter.numel() for parameter in self.parameters())
@@ -127,11 +152,10 @@ class GPT(nn.Module):
 
 
 def causal_lm_loss(logits, targets):
-    """Cross-entropy loss for predicting the next token."""
+    """2d: Cross-entropy loss for predicting the next token."""
     scores = logits.reshape(-1, logits.shape[-1])
     correct_tokens = targets.reshape(-1)
-    # Copy your implementation of 2d from model.py or implement an alternative.
-    raise NotImplementedError("Implement next-token loss for Problem 3")
+    return F.cross_entropy(scores,correct_tokens)
 
 
 def train_step(model, optimizer, x, y, grad_clip=1.0):
@@ -160,7 +184,7 @@ def select_next_token(scores, temperature=0.0, top_k=None, generator=None):
 
 @torch.no_grad()
 def generate(model, idx, max_new_tokens, temperature=0.0, top_k=None, generator=None):
-    """Generate one token at a time starting from the given prompt."""
+    """2e: Generate one token at a time starting from the given prompt."""
     if max_new_tokens < 0 or temperature < 0 or (top_k is not None and top_k < 1):
         raise ValueError("Use nonnegative length/temperature and positive top_k.")
     was_training = model.training
@@ -168,8 +192,10 @@ def generate(model, idx, max_new_tokens, temperature=0.0, top_k=None, generator=
     try:
         for _ in range(max_new_tokens):
             context = idx[:, -model.config.block_size:]
-            # Copy your implementation of 2e from model.py or implement an alternative.
-            raise NotImplementedError("Implement text generation for Problem 3")
+            logits=model(context)
+            scores=logits[:,-1,:]
+            next_token=select_next_token(scores,temperature,top_k,generator)
+            idx=torch.cat((idx,next_token),dim=1)
         return idx
     finally:
         model.train(was_training)
