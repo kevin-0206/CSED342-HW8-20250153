@@ -158,7 +158,7 @@ def causal_lm_loss(logits, targets):
     # Inputs: scores, correct_tokens (already aligned).
     # Output: return the mean cross-entropy loss as a scalar tensor.
     # You may use F.cross_entropy.
-    raise NotImplementedError("TODO 2d: next-token loss")
+    return F.cross_entropy(scores,correct_tokens)
     # END_YOUR_CODE: 2d
 
 
@@ -202,7 +202,10 @@ def generate(model, idx, max_new_tokens, temperature=0.0, top_k=None, generator=
             # Predict the next token from the last position of context,
             # choose it with the helper, and append it to the full idx.
             # Output: update idx by adding one token per sequence.
-            raise NotImplementedError("TODO 2e: text generation")
+            logits=model(context)
+            scores=logits[:,-1,:]
+            next_token=select_next_token(scores,temperature,top_k,generator)
+            idx=torch.cat((idx,next_token),dim=1)
             # END_YOUR_CODE: 2e
         return idx
     finally:
