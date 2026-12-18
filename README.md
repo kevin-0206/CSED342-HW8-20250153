@@ -136,6 +136,32 @@ Keep the optional model within 5M parameters and use the same dataset and evalua
 | Baseline (Problem 2) | 8.1934 | 4,902,400 |
 | Pre-LayerNorm + final LayerNorm | 6.8759 | 4,902,912 |
 | Pre-LayerNorm + RoPE | 6.0661 | 4,870,144 |
+| **Pre-LayerNorm + RoPE + no dropout** | **5.7198** | 4,870,144 |
+
+All four runs used the same official dataset, BPE-512 tokenizer, context length 128, seed 2026, batch size 16, 5,000 updates, and optimizer/schedule. The following are cumulative changes, each compared with the preceding model:
+
+- **Pre-LayerNorm:** normalize before the two residual branches instead of after each residual addition; include a final LayerNorm before the vocabulary projection. This provides a direct identity gradient path and adds just 512 parameters. Validation PPL decreased from 8.1934 to 6.8759.
+- **RoPE:** rotate pairs of query/key coordinates according to token position, rather than adding learned absolute position embeddings. Relative position differences influence query-key dot products. This removes 32,768 learned position parameters and reduced PPL to 6.0661.
+- **No dropout:** change dropout probability from 0.1 to 0.0, retaining the short training budget and other regularization settings. Validation PPL decreased further to 5.7198. This suggests the original dropout was not beneficial at this training budget; longer training or other seeds may differ.
+
+The best refinement was selected by validation PPL, and its held-out test PPL is 5.6509. It improves validation PPL by 30.2% relative to the baseline. All results are from one fixed-seed run per method, so they do not establish statistical significance. All 11 unit tests passed (including 3 additional refinement tests).
+
+Reproduction commands:
+
+```bash
+python train.py --module model_refined --out runs/model_refined --device auto
+python train.py --module model_refined_rope --out runs/model_refined_rope --device auto
+python train.py --module model_refined_lowdropout --out runs/model_refined_lowdropout --device auto
+python evaluate.py --checkpoint runs/model_refined/best.pt --split val
+python evaluate.py --checkpoint runs/model_refined_rope/best.pt --split val
+python evaluate.py --checkpoint runs/model_refined_lowdropout/best.pt --split val
+python evaluate.py --checkpoint runs/model_refined_lowdropout/best.pt --split test
+python sample.py --checkpoint runs/model_refined_lowdropout/best.pt --prompt "Once upon a time"
+```
+
+Checkpoints: [Pre-LayerNorm](runs/model_refined/best.pt), [RoPE](runs/model_refined_rope/best.pt), [no dropout](runs/model_refined_lowdropout/best.pt).
+
+The baseline sample contains spelling and continuity errors, while the final refinement generates more fluent individual sentences but still shifts characters and contains grammatical/semantic errors. These samples are illustrative, not a quantitative text-quality evaluation.
 
 Add rows as needed if you attempt this problem; otherwise, you may omit this table. Make a separate, meaningful commit for each improvement or experiment, and push your changes to GitHub as you work.
 
