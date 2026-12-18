@@ -135,6 +135,7 @@ Keep the optional model within 5M parameters and use the same dataset and evalua
 | :--- | ---: | ---: |
 | Baseline (Problem 2) | 8.1934 | 4,902,400 |
 | Pre-LayerNorm + final LayerNorm | 6.8759 | 4,902,912 |
+| Pre-LayerNorm + RoPE | 6.0661 | 4,870,144 |
 
 Add rows as needed if you attempt this problem; otherwise, you may omit this table. Make a separate, meaningful commit for each improvement or experiment, and push your changes to GitHub as you work.
 
